@@ -244,7 +244,7 @@ we found 2156 genes who have a positive synergy -\> they need the primer to open
 Answers *"Which genes depend specifically on the combination of both stimuli to be activated beyond the simple sum of their individual effects?"* This isolates the **cooperative (non-additive) mechanism**, distinguishing true transcriptional synergy from single-stimulus ceiling effects.
 
 ```{r}
-genes_to_plot <- c("CD274", "B3GNT2", "P2RY1", "SOCS1")
+genes_to_plot <- c("CD274", "B3GNT2", "FLT4", "SOCS1")
 gene_ids <- rownames(dds)[match(genes_to_plot, rowData(dds)$gene_name)]
 
 # 2. Extract VST expression values and join with metadata
