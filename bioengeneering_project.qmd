@@ -128,6 +128,14 @@ dds <- dds[keep, ]
 cat("Genes kept after filtering:", nrow(dds), "\n")
 ```
 
+So we aligned 48 conditions (12 donors x 4 conditions), rounded the counts and removed the genes who were barely not expressed, only 17059 genes left.
+
+Doing that we verified sex by chromossome Y, proving that there weren't sample swaps.
+
+We also checked the macrophage expression proving that the cells could differentiate well in macrophages.
+
+Each donor (line) was always sequenced in the same library_pool, meaning that the \~line+condition controls automatically the individual genetic and the sequencing batch effects that could possibly happend.
+
 ------------------------------------------------------------------------
 
 # 4. Exploratory Data Visualization (PCA)
@@ -193,6 +201,8 @@ deg_summary$Total <- deg_summary$Up_regulated + deg_summary$Down_regulated
 deg_summary
 ```
 
+↑ this is a direct comparison, shows how many genes change more than 2 times when comparing to the naive (control).
+
 ------------------------------------------------------------------------
 
 ## Synergy Iteraction Model (\~ line + IFNg + Salmonella + IFNg : Salmonella)
@@ -228,3 +238,264 @@ cat("Positively synergistic genes:", nrow(pos_synergy), "\n")
 ```
 
 ↑ these are the top 10 genes that have a logfoldchange difference between priming with salmonella and no priming
+
+we found 2156 genes who have a positive synergy -\> they need the primer to open the chromatin and then the salmonella to activate the transcription
+
+Answers *"Which genes depend specifically on the combination of both stimuli to be activated beyond the simple sum of their individual effects?"* This isolates the **cooperative (non-additive) mechanism**, distinguishing true transcriptional synergy from single-stimulus ceiling effects.
+
+```{r}
+genes_to_plot <- c("CD274", "B3GNT2", "P2RY1", "SOCS1")
+gene_ids <- rownames(dds)[match(genes_to_plot, rowData(dds)$gene_name)]
+
+# 2. Extract VST expression values and join with metadata
+expr_df <- as.data.frame(t(assay(vsd)[gene_ids, ]))
+colnames(expr_df) <- genes_to_plot
+expr_df$condition <- colData(vsd)$condition
+expr_df$line <- colData(vsd)$line
+
+# 3. Reshape to long format for ggplot2
+expr_long <- expr_df %>%
+  pivot_longer(cols = all_of(genes_to_plot), names_to = "Gene", values_to = "Expression")
+
+# 4. Plot trajectories across conditions (each grey line = 1 donor, colored dot = mean)
+ggplot(expr_long, aes(x = condition, y = Expression, group = line)) +
+  geom_line(color = "grey75", alpha = 0.6) +
+  geom_point(aes(color = condition), size = 2, alpha = 0.8) +
+  stat_summary(aes(group = 1), fun = mean, geom = "line", color = "black", linewidth = 1) +
+  facet_wrap(~ Gene, scales = "free_y") +
+  labs(
+    title = "Expression Trajectories: True Synergy vs. Saturation",
+    subtitle = "Grey lines = individual donors (n = 12); Black line = condition mean",
+    x = NULL,
+    y = "VST Normalized Expression"
+  ) +
+  theme_bw() +
+  theme(axis.text.x = element_text(angle = 30, hjust = 1), legend.position = "none")
+```
+
+------------------------------------------------------------------------
+
+# 6. Visualizing Differential Expression (Volcano & Heatmap)
+
+### Volcano Plot (IFNg_SL1344 vs SL1344)
+
+so priming vs no priming before infection
+
+```{r}
+# prepare data
+volc_df <- as.data.frame(res_Primed)
+volc_df$gene_name <- rowData(dds)$gene_name
+volc_df <- volc_df %>% filter(!is.na(padj))
+
+
+volc_df <- volc_df %>%
+  mutate(Regulation = case_when(
+    padj < 0.05 & log2FoldChange > 1  ~ "Up in Primed",
+    padj < 0.05 & log2FoldChange < -1 ~ "Down in Primed",
+    TRUE                              ~ "Not Significant"
+  ))
+
+# 12 most significant
+top_volc <- volc_df %>% slice_min(padj, n = 12)
+
+# volcano plot
+ggplot(volc_df, aes(x = log2FoldChange, y = -log10(padj), color = Regulation)) +
+  geom_point(alpha = 0.5, size = 1.5) +
+  scale_color_manual(values = c("Down in Primed" = "#2b5c8f", "Not Significant" = "grey75", "Up in Primed" = "#c0392b")) +
+  geom_vline(xintercept = c(-1, 1), linetype = "dashed") +
+  geom_hline(yintercept = -log10(0.05), linetype = "dashed") +
+  geom_text_repel(data = top_volc, aes(label = gene_name), size = 3, color = "black", max.overlaps = 15) +
+  labs(
+    title = "Volcano Plot: Effect of IFNg Priming During Salmonella Infection",
+    x     = "log2 Fold Change (IFNg_SL1344 vs SL1344)",
+    y     = "-log10 Adjusted P-value"
+  ) +
+  theme_bw()
+```
+
+Answers: *"Which genes are more strongly expressed during infection with IFNg priming compared to unprimed infection?"* This captures the **overall transcriptional state** during co-stimulation, including genes already induced by IFNg alone.
+
+The upregulated genes mean that theyre expression was much bigger when they are primed before infection.
+
+This shows what the treatment with the priming changes during the infection with salmonella.
+
+### Heatmap of Top 40 Synergy / Interaction Genes
+
+```{r}
+# expression matrix for top 40 interaction genes
+vsd_blind_false <- vst(dds, blind = FALSE)
+top40_ids <- rownames(interaction_df)[1:20]
+mat_int <- assay(vsd_blind_false)[top40_ids, ]
+rownames(mat_int) <- interaction_df$gene_name[1:20]
+
+# order
+col_order <- order(colData(vsd_blind_false)$condition, colData(vsd_blind_false)$line)
+mat_int <- mat_int[, col_order]
+
+annotation_col <- data.frame(
+  Condition = colData(vsd_blind_false)$condition[col_order],
+  Sex       = colData(vsd_blind_false)$sex[col_order],
+  row.names = colnames(mat_int)
+)
+
+# heatmap
+pheatmap(
+  mat_int,
+  scale          = "row",
+  cluster_cols   = FALSE,
+  show_colnames  = FALSE,
+  annotation_col = annotation_col,
+  color          = colorRampPalette(c("#2166ac", "white", "#b2182b"))(100),
+  main           = "Top 20 IFNg:Salmonella Interaction Genes"
+)
+```
+
+Shows individually what happens with each condition by gene.
+
+------------------------------------------------------------------------
+
+# 7. Functional Enrichment Analysis (GSEA & ORA)
+
+We translate our gene lists into biological pathways using MSigDB Hallmark sets.
+
+### Gene Set Enrichment Analysis (GSEA) on Priming Effect
+
+```{r}
+# download Human Hallmark pathways
+hallmark_df <- msigdbr(species = "Homo sapiens", category = "H")
+hallmark_list <- split(x = hallmark_df$gene_symbol, f = hallmark_df$gs_name)
+names(hallmark_list) <- gsub("^HALLMARK_", "", names(hallmark_list))
+
+# rank all tested genes by their DESeq2 Wald statistic 
+gsea_df <- as.data.frame(res_Primed)
+gsea_df$gene_name <- rowData(dds)$gene_name
+
+ranked_genes <- gsea_df %>%
+  filter(!is.na(stat), !is.na(gene_name), gene_name != "") %>%
+  group_by(gene_name) %>%
+  slice_max(abs(stat), n = 1, with_ties = FALSE) %>%
+  ungroup() %>%
+  arrange(desc(stat))
+
+ranks_vector <- setNames(ranked_genes$stat, ranked_genes$gene_name)
+
+# GSEA
+set.seed(42)
+fgsea_res <- fgsea(pathways = hallmark_list, stats = ranks_vector, minSize = 15, maxSize = 500) %>%
+  as_tibble() %>%
+  filter(padj < 0.05) %>%
+  arrange(padj)
+
+# plot significant pathways
+ggplot(fgsea_res, aes(x = reorder(pathway, NES), y = NES, fill = NES > 0)) +
+  geom_col() +
+  coord_flip() +
+  scale_fill_manual(values = c("TRUE" = "#c0392b", "FALSE" = "#2b5c8f"),
+                    labels = c("Suppressed in Primed", "Activated in Primed"),
+                    name   = "Direction") +
+  labs(
+    title = "GSEA: Hallmark Pathways (IFNg_SL1344 vs SL1344)",
+    x     = NULL,
+    y     = "Normalized Enrichment Score (NES)"
+  ) +
+  theme_bw()
+```
+
+↑ analyse the complete ranking of all the genes.
+
+### Over-Representation Analysis (ORA) on Synergistic Genes
+
+```{r}
+universe_genes <- unique(na.omit(rowData(dds)$gene_name))
+synergy_genes  <- unique(na.omit(pos_synergy$gene_name))
+
+ora_res <- fora(
+  pathways = hallmark_list,
+  genes    = synergy_genes,
+  universe = universe_genes,
+  minSize  = 10,
+  maxSize  = 500
+) %>% 
+  as_tibble() %>%
+  filter(padj < 0.05) %>%
+  arrange(padj)
+
+ora_res %>% select(pathway, padj, overlap, size)
+```
+
+↑shows what the synergy genes activate in terms of pathways
+
+-   correlation between priming and salmonella activates a metabolic and hipoxic program.
+
+```{r}
+# 1. Calculate Gene Ratio (overlap / pathway size) for plotting
+ora_plot_df <- ora_res %>%
+  mutate(
+    GeneRatio = overlap / size,
+    pathway   = reorder(pathway, GeneRatio)
+  )
+
+# 2. Create ORA Dotplot
+ggplot(ora_plot_df, aes(x = GeneRatio, y = pathway, size = overlap, color = -log10(padj))) +
+  geom_point() +
+  scale_color_gradient(low = "#3b82f6", high = "#dc2626", name = "-log10(padj)") +
+  scale_size_continuous(range = c(4, 10), name = "Synergistic Genes") +
+  labs(
+    title = "ORA: Hallmark Pathways Enriched in Synergistic Genes",
+    subtitle = "2,156 positively synergistic genes vs. 17,059 expressed background",
+    x = "Gene Ratio (Overlap / Pathway Size)",
+    y = NULL
+  ) +
+  theme_bw()
+```
+
+------------------------------------------------------------------------
+
+# 8. Protein-Protein Interaction (PPI) Network (Week 3 Tool)
+
+Finally, we map the top 150 positively synergistic genes onto the **STRING** protein interaction database and use igraph to find central **hub** proteins and functional modules.
+
+```{r}
+string_db <- STRINGdb$new(version = "12.0", species = 9606, score_threshold = 700, input_directory = "")
+
+top_syn_genes <- pos_synergy %>%
+  slice_min(padj, n = 150) %>%
+  select(gene_name, log2FoldChange, padj) %>%
+  as.data.frame()
+
+mapped_genes <- string_db$map(top_syn_genes, "gene_name", removeUnmappedRows = TRUE)
+
+ppi_net <- string_db$get_subnetwork(mapped_genes$STRING_id)
+
+# replace string protein IDs with gene symbols
+V(ppi_net)$name <- mapped_genes$gene_name[match(V(ppi_net)$name, mapped_genes$STRING_id)]
+
+# remove isolated nodes
+ppi_net <- delete_vertices(ppi_net, degree(ppi_net) == 0)
+
+modules <- cluster_louvain(ppi_net)
+V(ppi_net)$module <- membership(modules)
+
+hub_table <- data.frame(
+  Gene        = V(ppi_net)$name,
+  Connections = degree(ppi_net),
+  Module      = V(ppi_net)$module
+) %>%
+  arrange(desc(Connections))
+
+# top 10
+head(hub_table, 10)
+
+set.seed(42)
+plot(
+  ppi_net,
+  vertex.color       = V(ppi_net)$module,
+  vertex.size        = 6 + degree(ppi_net) * 0.8, # Bigger circle = more connections (Hub)
+  vertex.label.cex   = 0.7,
+  vertex.label.color = "black",
+  edge.color         = "grey80",
+  main               = "PPI Network of Top Synergistic Genes (STRING > 700)"
+)
+```
+
+mapping of the 150 positively synergy genes in the STRING database. Each circle is a protein, the size indicates the number of connections (hubs) and the colors represent functional modules detected by the louvain algorithm.
